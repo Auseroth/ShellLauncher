@@ -2,14 +2,14 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationIcon>Shell_dark.ico</ApplicationIcon>
-	<AssemblyVersion>2.2.1</AssemblyVersion>
-	<FileVersion>2.2.1.0</FileVersion>
-	<InformationalVersion>2.2.1+build.1</InformationalVersion>
+	<AssemblyVersion>2.3.0</AssemblyVersion>
+	<FileVersion>2.3.0.0</FileVersion>
+	<InformationalVersion>2.3.0+build.1</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -48,7 +48,7 @@
     <PropertyGroup>
       <!-- Match ShellLauncher's own build — no forced RID, framework-dependent is fine for dev -->
       <_TaskbarBuildProps>Configuration=$(Configuration)</_TaskbarBuildProps>
-      <_TaskbarSourceDir>..\ShellTaskbar\bin\$(Configuration)\net8.0-windows\</_TaskbarSourceDir>
+      <_TaskbarSourceDir>..\ShellTaskbar\bin\$(Configuration)\$(TargetFramework)\</_TaskbarSourceDir>
     </PropertyGroup>
 
     <MSBuild Projects="..\ShellTaskbar\ShellTaskbar.csproj" Properties="$(_TaskbarBuildProps)" Targets="Restore" />
@@ -58,10 +58,7 @@
       <ShellTaskbarBuildFiles Include="$(_TaskbarSourceDir)*.*" />
     </ItemGroup>
 
-    <Copy SourceFiles="@(ShellTaskbarBuildFiles)"
-          DestinationFolder="$(OutputPath)"
-          SkipUnchangedFiles="false"
-          OverwriteReadOnlyFiles="true" />
+    <Copy SourceFiles="@(ShellTaskbarBuildFiles)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="false" OverwriteReadOnlyFiles="true" />
 
     <Message Text="CopyShellTaskbarBuild: $(OutputPath)" Importance="high" />
   </Target>
@@ -72,7 +69,7 @@
       <_TaskbarRID Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_TaskbarRID>
       <_TaskbarRID Condition="'$(RuntimeIdentifier)' == ''">win-x86</_TaskbarRID>
       <_TaskbarPublishProps>Configuration=$(Configuration);RuntimeIdentifier=$(_TaskbarRID);SelfContained=true</_TaskbarPublishProps>
-      <_TaskbarSourceDir>..\ShellTaskbar\bin\$(Configuration)\net8.0-windows\$(_TaskbarRID)\</_TaskbarSourceDir>
+      <_TaskbarSourceDir>..\ShellTaskbar\bin\$(Configuration)\$(TargetFramework)\$(_TaskbarRID)\</_TaskbarSourceDir>
     </PropertyGroup>
 
     <MSBuild Projects="..\ShellTaskbar\ShellTaskbar.csproj" Properties="$(_TaskbarPublishProps)" Targets="Restore" />
@@ -82,10 +79,7 @@
       <ShellTaskbarPublishFiles Include="$(_TaskbarSourceDir)**\*.*" />
     </ItemGroup>
 
-    <Copy SourceFiles="@(ShellTaskbarPublishFiles)"
-          DestinationFiles="@(ShellTaskbarPublishFiles->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="false"
-          OverwriteReadOnlyFiles="true" />
+    <Copy SourceFiles="@(ShellTaskbarPublishFiles)" DestinationFiles="@(ShellTaskbarPublishFiles->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="false" OverwriteReadOnlyFiles="true" />
 
     <Message Text="CopyShellTaskbarPublish: $(PublishDir)" Importance="high" />
   </Target>

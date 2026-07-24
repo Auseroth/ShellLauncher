@@ -32,7 +32,7 @@ FunctionEnd
 ;--------------------------------
 VIProductVersion "1.0.0.0"
 VIAddVersionKey "CompanyName" "Austin Sharman"
-VIAddVersionKey "LegalCopyright" "Copyright (c) 2024 Austin Sharman. All rights reserved."
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Austin Sharman. All rights reserved."
 VIAddVersionKey "FileVersion" "1.0.0.0"
 VIAddVersionKey "ProductVersion" "1.0.0.0"
 VIAddVersionKey "Author" "Austin Sharman"
