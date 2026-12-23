@@ -7,9 +7,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationIcon>Shell_dark.ico</ApplicationIcon>
-	<AssemblyVersion>2.3.0</AssemblyVersion>
-	<FileVersion>2.3.0.0</FileVersion>
-	<InformationalVersion>2.3.0+build.1</InformationalVersion>
+	<AssemblyVersion>3.0.1.0</AssemblyVersion>
+	<FileVersion>3.0.1.0</FileVersion>
+	<InformationalVersion>3.0.1</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

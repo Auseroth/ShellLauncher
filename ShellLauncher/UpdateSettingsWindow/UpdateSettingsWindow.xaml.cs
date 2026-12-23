@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -19,8 +18,7 @@ namespace ShellLauncher
             _service = service;
             _config  = config;
 
-            var version     = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
-            LblVersion.Text = version.ToString();
+            LblVersion.Text = UpdateService.GetCurrentAssemblyVersion().ToString();
             TxtUrl.Text     = config.GithubReleasesUrl;
 
             if (iconPath != null && System.IO.File.Exists(iconPath))
@@ -86,8 +84,8 @@ namespace ShellLauncher
 
             var answer = MessageBox.Show(
                 $"Version {result.TagName} is available.\n\n" +
-                "Download and install now?\n\n" +
-                "ShellLauncher will close once the installer launches.",
+                "Download and stage this update now?\n\n" +
+                "ShellLauncher will apply it the next time it starts.",
                 "Update Available", MessageBoxButton.YesNo, MessageBoxImage.Question);
 
             if (answer == MessageBoxResult.Yes)
@@ -105,13 +103,12 @@ namespace ShellLauncher
                 var progress = new Progress<double>(p =>
                     SetStatus($"Downloading...  {p:P0}", Brushes.Gray));
 
-                bool ok = await _service.DownloadAndLaunchAsync(result, progress, _cts.Token);
+                string? stagedPath = await _service.DownloadAndStageAsync(result, progress, _cts.Token);
 
-                if (ok)
+                if (!string.IsNullOrWhiteSpace(stagedPath))
                 {
-                    SetStatus("Installer launched. Closing ShellLauncher...", Brushes.DimGray);
-                    await Task.Delay(1500);
-                    Environment.Exit(0);
+                    SetStatus("Update staged. Restart ShellLauncher to apply it.", Brushes.DimGray);
+                    SetBusy(false);
                 }
                 else
                 {
@@ -130,9 +127,13 @@ namespace ShellLauncher
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             _config.GithubReleasesUrl = TxtUrl.Text.Trim();
-            _config.Save();
+            if (!_config.Save())
+            {
+                SetStatus("Could not save update settings to config.json.", Brushes.OrangeRed);
+                return;
+            }
             _service.Configure(_config);
-            SetStatus("URL saved.", Brushes.DimGray);
+            SetStatus("Update settings saved to config.json.", Brushes.DimGray);
         }
 
         private void Close_Click(object sender, RoutedEventArgs e) => Close();

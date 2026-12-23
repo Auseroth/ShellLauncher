@@ -25,7 +25,7 @@
 
         <!-- Installed version -->
         <TextBlock Grid.Row="1" Grid.Column="0"
-                   Text="Installed version:"
+                    Text="Installed assembly version:"
                    VerticalAlignment="Center" Margin="0,0,12,8"/>
         <TextBlock Grid.Row="1" Grid.Column="1"
                    x:Name="LblVersion"
@@ -52,7 +52,7 @@
                     Width="180" Margin="0,0,10,0"
                     Click="CheckNow_Click"/>
             <Button x:Name="BtnSave"
-                    Content="Save URL"
+                    Content="Save Settings"
                     Width="100" Margin="0,0,10,0"
                     Click="Save_Click"/>
             <Button Content="Close"

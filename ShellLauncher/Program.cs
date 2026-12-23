@@ -27,6 +27,73 @@ namespace ShellLauncher
         private string? _args;
         public string? Args  { get => _args;  set { _args  = value; Notify(nameof(Args));  } }
 
+        private bool _autoUpdateEnabled;
+        public bool AutoUpdateEnabled
+        {
+            get => _autoUpdateEnabled;
+            set
+            {
+                if (_autoUpdateEnabled == value) return;
+                _autoUpdateEnabled = value;
+                Notify(nameof(AutoUpdateEnabled));
+            }
+        }
+
+        public string GitHubOwner { get; set; } = "Auseroth";
+        public string? GitHubRepo { get; set; }
+        public string? AssetNamePattern { get; set; }
+        private string? _installPath;
+        public string? InstallPath
+        {
+            get => _installPath;
+            set
+            {
+                if (string.Equals(_installPath, value, StringComparison.OrdinalIgnoreCase)) return;
+                _installPath = value;
+                Notify(nameof(InstallPath));
+            }
+        }
+
+        public string? VersionExePath { get; set; }
+
+        private bool _icaclsEnabled;
+        public bool IcaclsEnabled
+        {
+            get => _icaclsEnabled;
+            set
+            {
+                if (_icaclsEnabled == value) return;
+                _icaclsEnabled = value;
+                Notify(nameof(IcaclsEnabled));
+            }
+        }
+
+        private bool _icaclsConfigured;
+        public bool IcaclsConfigured
+        {
+            get => _icaclsConfigured;
+            set
+            {
+                if (_icaclsConfigured == value) return;
+                _icaclsConfigured = value;
+                Notify(nameof(IcaclsConfigured));
+            }
+        }
+
+        public string IcaclsConfiguredSid { get; set; } = "";
+        public string IcaclsConfiguredPath { get; set; } = "";
+
+        public uint UpdateSuccessExitCode { get; set; }
+        public uint UpdateFailureExitCode { get; set; } = 1;
+
+        private string _detectedVersion = "Not checked";
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string DetectedVersion
+        {
+            get => _detectedVersion;
+            set { _detectedVersion = value; Notify(nameof(DetectedVersion)); }
+        }
+
         private bool _excludeFromTaskbar;
         public bool ExcludeFromTaskbar
         {
@@ -134,6 +201,7 @@ namespace ShellLauncher
         static HashSet<string> ranOnce = new HashSet<string>();
         static HashSet<string> dependencyFired = new HashSet<string>(); // "appKey|parentPid"
         static UpdateService? _updateService;
+        static ManagedAppUpdateService? _managedAppUpdateService;
         static UpdateConfig?  _updateConfig;
 
         [STAThread]
@@ -143,6 +211,12 @@ namespace ShellLauncher
             string logFilePath = @"C:\ProgramData\ShellLauncher\log.txt";
             string readMePath  = @"C:\ProgramData\ShellLauncher\README.txt";
             string iconPath    = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shell_dark.ico");
+
+            if (args.Length == 2 && args[0].Equals("/apply-acl", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = PermissionBootstrapper.RunElevated(args[1]);
+                return;
+            }
 
             // --- Argument handling ---
             if (args.Length > 0)
@@ -197,8 +271,9 @@ namespace ShellLauncher
                     try
                     {
                         existing = File.Exists(configPath)
-                            ? JsonSerializer.Deserialize<List<AppConfig>>(File.ReadAllText(configPath)) ?? new List<AppConfig>()
+                            ? LauncherConfigStore.Load(configPath).Apps
                             : new List<AppConfig>();
+                        _updateConfig = UpdateConfig.Load(configPath);
                     }
                     catch (Exception ex)
                     {
@@ -210,7 +285,7 @@ namespace ShellLauncher
                     wpfApp.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
                     // Init update service so the Updates button works in /c mode
-                    _updateConfig  = UpdateConfig.Load();
+                    _updateConfig ??= UpdateConfig.Load(configPath);
                     _updateService = new UpdateService(msg => Log(logFilePath, msg));
                     _updateService.Configure(_updateConfig);
 
@@ -251,10 +326,17 @@ namespace ShellLauncher
 
             if (!EnsureJsonFileExists(configPath, logFilePath)) return;
 
+            if (SelfUpdateApplier.Run(IsElevated(), msg => Log(logFilePath, msg))) return;
+            bool checkUpdatesOnStartup = !SelfUpdateApplier.IsUpdateAwaitingValidation;
+            if (!checkUpdatesOnStartup)
+                Log(logFilePath, "Automatic startup update checks skipped while the ShellLauncher update awaits validation.");
+
             List<AppConfig> apps;
             try
             {
-                apps = JsonSerializer.Deserialize<List<AppConfig>>(File.ReadAllText(configPath)) ?? new List<AppConfig>();
+                LauncherConfigDocument loadedConfig = LauncherConfigStore.Load(configPath);
+                apps = loadedConfig.Apps;
+                _updateConfig = loadedConfig.UpdateSettings;
             }
             catch (Exception ex)
             {
@@ -267,9 +349,66 @@ namespace ShellLauncher
             // Init update service (skip if already set up via /c fall-through)
             if (_updateService == null)
             {
-                _updateConfig  = UpdateConfig.Load();
+                _updateConfig ??= UpdateConfig.Load(configPath);
                 _updateService = new UpdateService(msg => Log(logFilePath, msg));
                 _updateService.Configure(_updateConfig);
+            }
+
+            _updateService?.Configure(_updateConfig!);
+            PermissionBootstrapper.Configure(apps, configPath, _updateConfig!, msg => Log(logFilePath, msg));
+            ScheduleRestartCountdown(configPath, _updateConfig!, logFilePath);
+
+            _managedAppUpdateService ??= new ManagedAppUpdateService(
+                _updateConfig!, msg => Log(logFilePath, msg));
+            _managedAppUpdateService.Start(apps, checkUpdatesOnStartup);
+            if (!_updateConfig!.ManagedAppAutoUpdateEnabled)
+            {
+                foreach (AppConfig app in apps.Where(app => app.AutoUpdateEnabled))
+                    ManagedAppUpdateHistory.Write(app, "AutoChecksDisabled", "Global ManagedAppAutoUpdateEnabled is false in config.json UpdateSettings");
+            }
+
+            if (_updateConfig.ShellLauncherAutoUpdateEnabled && _updateService != null)
+            {
+                var updateService = _updateService;
+                updateService.UpdateAvailable += async (_, result) =>
+                {
+                    try
+                    {
+                        string? stagedPath = await updateService.DownloadAndStageAsync(result);
+                        if (!string.IsNullOrWhiteSpace(stagedPath))
+                            Log(logFilePath, $"Automatic update {result.TagName} staged. It will be applied after ShellLauncher restarts.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log(logFilePath, $"Automatic update staging failed: {ex.Message}");
+                    }
+                };
+                updateService.StartAutoChecks();
+                if (checkUpdatesOnStartup)
+                {
+                    Log(logFilePath, "Automatic ShellLauncher startup update check queued.");
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var result = await updateService.CheckNowAsync();
+                            if (result?.UpdateAvailable == true)
+                            {
+                                string? stagedPath = await updateService.DownloadAndStageAsync(result);
+                                if (!string.IsNullOrWhiteSpace(stagedPath))
+                                    Log(logFilePath, $"Automatic update {result.TagName} staged. It will be applied after ShellLauncher restarts.");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log(logFilePath, $"Automatic startup update check failed: {ex.Message}");
+                        }
+                    });
+                }
+            }
+            else if (!_updateConfig.ShellLauncherAutoUpdateEnabled)
+            {
+                Log(logFilePath, "Automatic ShellLauncher startup update check skipped: ShellLauncher auto-update is disabled.");
             }
 
             // Taskbar is hardcoded -- always launched and monitored, never needs a config entry
@@ -280,6 +419,8 @@ namespace ShellLauncher
 
             while (true)
             {
+                ScheduleRestartCountdown(configPath, _updateConfig!, logFilePath);
+
                 // Hotkey toggle — always force console to front when showing
                 if (PeekMessage(out MSG msg, IntPtr.Zero, WM_HOTKEY, WM_HOTKEY, 1))
                 {
@@ -304,7 +445,7 @@ namespace ShellLauncher
 
                         var editor = new JsonEditorWindow(
                             configPath,
-                            JsonSerializer.Deserialize<List<AppConfig>>(File.ReadAllText(configPath)) ?? new List<AppConfig>(),
+                            LauncherConfigStore.Load(configPath).Apps,
                             iconPath,
                             launchedPids,
                             onKillComplete: () =>
@@ -328,7 +469,14 @@ namespace ShellLauncher
                         // Reload apps in case the user changed the config
                         try
                         {
-                            apps = JsonSerializer.Deserialize<List<AppConfig>>(File.ReadAllText(configPath)) ?? new List<AppConfig>();
+                            LauncherConfigDocument reloadedConfig = LauncherConfigStore.Load(configPath);
+                            apps = reloadedConfig.Apps;
+                            _updateConfig = reloadedConfig.UpdateSettings;
+                            _updateService?.Configure(_updateConfig);
+                            PermissionBootstrapper.Configure(apps, configPath, _updateConfig, msg => Log(logFilePath, msg));
+                            ScheduleRestartCountdown(configPath, _updateConfig, logFilePath);
+                            _managedAppUpdateService?.RefreshConfig(_updateConfig);
+                            _managedAppUpdateService?.RefreshApps(apps);
                             Log(logFilePath, "Config reloaded after editor closed.");
                         }
                         catch (Exception ex)
@@ -373,6 +521,7 @@ namespace ShellLauncher
                 foreach (var app in apps)
                 {
                     if (string.IsNullOrWhiteSpace(app.Path)) continue;
+                    if (_managedAppUpdateService?.IsUpdateInProgress(app.Path) == true) continue;
 
                     string appKey  = app.Name ?? app.Path;
                     string exeName = System.IO.Path.GetFileNameWithoutExtension(app.Path);
@@ -389,7 +538,13 @@ namespace ShellLauncher
                             continue;
                         }
 
-                        string depExeName = System.IO.Path.GetFileNameWithoutExtension(dependency.Path);
+                        string? depExeName = System.IO.Path.GetFileNameWithoutExtension(dependency.Path);
+                        if (string.IsNullOrWhiteSpace(depExeName))
+                        {
+                            dependencyFired.RemoveWhere(k => k.StartsWith(appKey + "|"));
+                            Log(logFilePath, $"{app.Name}: dependency '{app.DependsOn}' has no executable path.");
+                            continue;
+                        }
 
                         // Use the process with a main window — reliable sign the parent is fully up
                         var parentProc = Process.GetProcessesByName(depExeName)
@@ -482,6 +637,18 @@ namespace ShellLauncher
                 }
 
                 Thread.Sleep(3000);
+            }
+        }
+
+        static void ScheduleRestartCountdown(string configPath, UpdateConfig config, string logFilePath)
+        {
+            try
+            {
+                RestartCountdownWindow.UpdateForConfig(configPath, config);
+            }
+            catch (Exception ex)
+            {
+                Log(logFilePath, $"Unable to update scheduled restart countdown: {ex.Message}");
             }
         }
 
@@ -582,8 +749,7 @@ namespace ShellLauncher
 
         static List<AppConfig> LoadAndNormalize(string configPath)
         {
-            var list = JsonSerializer.Deserialize<List<AppConfig>>(
-                File.ReadAllText(configPath)) ?? new List<AppConfig>();
+            var list = LauncherConfigStore.Load(configPath).Apps;
             foreach (var app in list) NormalizeAppConfig(app);
             return list;
         }
@@ -656,8 +822,14 @@ namespace ShellLauncher
                     "CONFIGURATION — DIRECT JSON EDITING\n" +
                     "------------------------------------\n" +
                     "For automated deployment, edit config.json directly:\n\n" +
-                    "[\n" +
-                    "  {\n" +
+                    "{\n" +
+                    "  \"UpdateSettings\": {\n" +
+                    "    \"ManagedAppAutoUpdateEnabled\": false,\n" +
+                    "    \"CheckIntervalHours\": 24,\n" +
+                    "    \"AppUpdaterTimeoutMinutes\": 30\n" +
+                    "  },\n" +
+                    "  \"Apps\": [\n" +
+                    "    {\n" +
                     "    \"Name\": \"Edge\",\n" +
                     "    \"Path\": \"C:\\\\Program Files (x86)\\\\Microsoft\\\\Edge\\\\Application\\\\msedge.exe\",\n" +
                     "    \"Args\": \"--no-first-run --start-maximized --app=https://example.com\",\n" +
@@ -672,8 +844,9 @@ namespace ShellLauncher
                     "    \"ExcludeFromTaskbar\": true,\n" +
                     "    \"RunOnce\": false,\n" +
                     "    \"DependsOn\": \"Edge\"\n" +
-                    "  }\n" +
-                    "]\n\n" +
+                    "    }\n" +
+                    "  ]\n" +
+                    "}\n\n" +
                     "Field reference:\n" +
                     "  Name              string  — required, must be unique if used in DependsOn\n" +
                     "  Path              string  — required, full path or filename on PATH\n" +
@@ -751,9 +924,9 @@ namespace ShellLauncher
                     "  C:\\Program Files (x86)\\ShellLauncher\\ShellTaskbar.exe           — Custom taskbar\n" +
                     "  C:\\Program Files (x86)\\ShellLauncher\\resources\\EnableShell.ps1  — Kiosk setup\n" +
                     "  C:\\Program Files (x86)\\ShellLauncher\\resources\\DisableShell.ps1 — Kiosk removal\n" +
-                    "  C:\\ProgramData\\ShellLauncher\\config.json                        — App config\n" +
-                    "  C:\\ProgramData\\ShellLauncher\\update_config.json                 — Update config\n" +
+                    "  C:\\ProgramData\\ShellLauncher\\config.json                        — Apps and global update settings\n" +
                     "  C:\\ProgramData\\ShellLauncher\\log.txt                            — Runtime log\n" +
+                    "  C:\\ProgramData\\ShellLauncher\\managed_update_history.log      — Managed app update history\n" +
                     "  C:\\ProgramData\\ShellLauncher\\README.txt                         — This file\n";
 
                 File.WriteAllText(readMePath, readmeContent);

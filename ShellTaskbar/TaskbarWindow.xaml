@@ -11,6 +11,8 @@
     <Window.ContextMenu>
         <ContextMenu>
             <MenuItem Header="Restart Taskbar" Click="RestartTaskbar_Click"/>
+            <MenuItem Header="Close Taskbar" Click="CloseTaskbar_Click"/>
+            <MenuItem Header="Auto Hide" Click="AutoHide_Click"/>
         </ContextMenu>
     </Window.ContextMenu>
     <Window.Resources>
@@ -364,6 +366,7 @@
                            HorizontalAlignment="Center"/>
                 <Button.ContextMenu>
                     <ContextMenu>
+                        <MenuItem Header="Admin configuration window" Click="AdminConfigurationWindow_Click"/>
                         <MenuItem Header="Pair a device..."    Click="PairDevice_Click"/>
                         <MenuItem Header="Sound devices..."    Click="AudioDevices_Click"/>
                         <MenuItem Header="Mouse settings">

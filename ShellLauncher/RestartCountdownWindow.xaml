@@ -1,0 +1,14 @@
+<Window x:Class="ShellLauncher.RestartCountdownWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mandatory Restart" Width="420" Height="180"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
+        Topmost="True" ShowInTaskbar="True" WindowStyle="ToolWindow">
+    <Grid Margin="20">
+        <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="A mandatory restart is scheduled now." FontSize="18" FontWeight="Bold" TextAlignment="Center"/>
+            <TextBlock x:Name="CountdownText" Margin="0,14,0,0" FontSize="28" TextAlignment="Center"/>
+            <TextBlock Text="Your session will restart at 12:10 AM." Margin="0,8,0,0" TextAlignment="Center"/>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -44,9 +44,39 @@ namespace ShellTaskbar
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint count, INPUT[] inputs, int inputSize);
+        [DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int virtualKey);
 
         [StructLayout(LayoutKind.Sequential)]
         struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT { public uint Type; public INPUTUNION Data; }
+
+        [StructLayout(LayoutKind.Explicit)]
+        struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT Mouse;
+            [FieldOffset(0)] public KEYBDINPUT Keyboard;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT
+        {
+            public int X, Y;
+            public uint MouseData, Flags, Time;
+            public UIntPtr ExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KEYBDINPUT
+        {
+            public ushort VirtualKey, ScanCode;
+            public uint Flags, Time;
+            public UIntPtr ExtraInfo;
+        }
 
         const int SW_RESTORE       = 9;
         const int SW_MINIMIZE      = 6;
@@ -62,6 +92,11 @@ namespace ShellTaskbar
         private DispatcherTimer? _reloadDebounce;
         private bool _isMuted    = false;
         private float _volumeLevel = 1.0f;
+
+        private bool _autoHideEnabled = false;
+        private bool? _configuredAutoHide;
+        private bool _taskbarPositioned;
+        private DispatcherTimer _hideTimer;
 
         private IAudioEndpointVolume? _audioEndpoint;
 
@@ -90,6 +125,8 @@ namespace ShellTaskbar
             InitializeComponent();
             Loaded          += OnLoaded;
             ContentRendered += OnContentRendered;
+            MouseEnter += Taskbar_MouseEnter;
+            MouseLeave += Taskbar_MouseLeave;
 
             _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _clockTimer.Tick += (_, _) =>
@@ -104,6 +141,9 @@ namespace ShellTaskbar
             _clockTimer.Start();
 
             Closed += OnClosed;
+
+            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            _hideTimer.Tick += HideTimer_Tick;
         }
 
         private void PollVolumeState()
@@ -181,11 +221,10 @@ namespace ShellTaskbar
 
             _configWatcher = new FileSystemWatcher(dir, System.IO.Path.GetFileName(ConfigPath))
             {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size,
-                EnableRaisingEvents = true
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
             };
 
-            _configWatcher.Changed += (_, _) =>
+            void QueueReload(object? sender, FileSystemEventArgs e)
             {
                 Dispatcher.BeginInvoke(() =>
                 {
@@ -194,7 +233,12 @@ namespace ShellTaskbar
                     _reloadDebounce.Tick += (_, _) => { _reloadDebounce.Stop(); LoadApps(); };
                     _reloadDebounce.Start();
                 });
-            };
+            }
+
+            _configWatcher.Changed += QueueReload;
+            _configWatcher.Created += QueueReload;
+            _configWatcher.Renamed += QueueReload;
+            _configWatcher.EnableRaisingEvents = true;
         }
 
         private void PositionTaskbar()
@@ -208,7 +252,8 @@ namespace ShellTaskbar
 
             Width = screenWidthPx  / dpiScaleX;
             Left  = 0;
-            Top   = screenHeightPx / dpiScaleY - ActualHeight;
+            Top   = screenHeightPx / dpiScaleY - (_autoHideEnabled ? 2 : ActualHeight);
+            _taskbarPositioned = true;
 
             int taskbarHeightPx = (int)Math.Ceiling(ActualHeight * dpiScaleY);
 
@@ -217,7 +262,7 @@ namespace ShellTaskbar
                 Left   = 0,
                 Top    = 0,
                 Right  = screenWidthPx,
-                Bottom = screenHeightPx - taskbarHeightPx
+                Bottom = _autoHideEnabled ? screenHeightPx : screenHeightPx - taskbarHeightPx
             };
             SystemParametersInfo(SPI_SETWORKAREA, 0, ref workArea, SPIF_SENDCHANGE);
         }
@@ -228,8 +273,21 @@ namespace ShellTaskbar
 
             try
             {
-                var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                var apps    = JsonSerializer.Deserialize<List<AppConfig>>(File.ReadAllText(ConfigPath), options);
+                using JsonDocument document = JsonDocument.Parse(File.ReadAllText(ConfigPath));
+                List<AppConfig>? apps = document.RootElement.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<AppConfig>>(document.RootElement.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                    : document.RootElement.TryGetProperty("Apps", out JsonElement appsElement) || document.RootElement.TryGetProperty("apps", out appsElement)
+                        ? JsonSerializer.Deserialize<List<AppConfig>>(appsElement.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                        : new List<AppConfig>();
+                bool autoHide = document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.EnumerateObject().Any(property =>
+                        string.Equals(property.Name, "ShellTaskbarAutoHideEnabled", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.True);
+                if (_configuredAutoHide != autoHide)
+                {
+                    _configuredAutoHide = autoHide;
+                    SetAutoHide(autoHide, hideImmediately: true);
+                }
                 string selfName = System.IO.Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "");
 
                 AppButtonsPanel.ItemsSource = apps?
@@ -704,6 +762,118 @@ namespace ShellTaskbar
             });
             Application.Current.Shutdown();
         }
+
+        private void CloseTaskbar_Click(object sender, RoutedEventArgs e)
+        {
+            Application.Current.Shutdown();
+        }
+
+        private void AutoHide_Click(object sender, RoutedEventArgs e)
+        {
+            SetAutoHide(!_autoHideEnabled, hideImmediately: false);
+        }
+
+        private void SetAutoHide(bool enabled, bool hideImmediately)
+        {
+            _autoHideEnabled = enabled;
+            _hideTimer.Stop();
+            if (!_taskbarPositioned) return;
+
+            if (enabled && !hideImmediately)
+            {
+                int screenWidthPx = GetSystemMetrics(SM_CXSCREEN);
+                int screenHeightPx = GetSystemMetrics(SM_CYSCREEN);
+                var workArea = new RECT { Left = 0, Top = 0, Right = screenWidthPx, Bottom = screenHeightPx };
+                SystemParametersInfo(SPI_SETWORKAREA, 0, ref workArea, SPIF_SENDCHANGE);
+                _hideTimer.Start();
+            }
+            else
+            {
+                PositionTaskbar();
+            }
+        }
+
+        private void HideTimer_Tick(object? sender, EventArgs e)
+        {
+            _hideTimer.Stop();
+            if(!IsMouseOver && !DpiComboBox.IsDropDownOpen)
+                HideTaskbar();
+        }
+
+        private void ShowTaskbar()
+        {
+            _hideTimer.Stop();
+            Top = GetScreenBottom() - ActualHeight;
+        }
+
+        private void HideTaskbar()
+        {
+            Top = GetScreenBottom() - 2;
+
+        }
+
+        private void Taskbar_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            if (_autoHideEnabled)
+                ShowTaskbar();
+        }
+
+        private void Taskbar_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            if (_autoHideEnabled)
+                _hideTimer.Start();
+        }
+
+        private double GetScreenBottom()
+        {
+            var source = PresentationSource.FromVisual(this);
+            double dpiScaleY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
+            int screenHeightPx = GetSystemMetrics(SM_CYSCREEN);
+            return screenHeightPx / dpiScaleY;
+        }
+
+        private void AdminConfigurationWindow_Click(object sender, RoutedEventArgs e)
+        {
+            IntPtr hWnd = FindWindow(null, "Edit JSON Configuration");
+            if (hWnd != IntPtr.Zero)
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+                SetForegroundWindow(hWnd);
+                return;
+            }
+
+            ushort[] keys = { 0x11, 0x10, 0x12, 0x43 };
+            if (keys.Any(key => (GetAsyncKeyState(key) & 0x8000) != 0))
+            {
+                MessageBox.Show("Release Ctrl, Shift, Alt, and C before opening the configuration window.",
+                    "ShellTaskbar", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            INPUT[] inputs = keys.Select(key => CreateKeyInput(key, false))
+                .Concat(keys.Reverse().Select(key => CreateKeyInput(key, true)))
+                .ToArray();
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+            if (sent != inputs.Length)
+            {
+                int pressedCount = sent <= keys.Length ? (int)sent : inputs.Length - (int)sent;
+                INPUT[] releases = keys.Take(pressedCount).Reverse().Select(key => CreateKeyInput(key, true)).ToArray();
+                if (releases.Length > 0)
+                    SendInput((uint)releases.Length, releases, Marshal.SizeOf<INPUT>());
+
+                MessageBox.Show("Could not send Ctrl+Shift+Alt+C. Check that ShellLauncher and ShellTaskbar run at compatible privilege levels.",
+                    "ShellTaskbar", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private static INPUT CreateKeyInput(ushort key, bool keyUp) => new()
+        {
+            Type = 1,
+            Data = new INPUTUNION
+            {
+                Keyboard = new KEYBDINPUT { VirtualKey = key, Flags = keyUp ? 2u : 0u }
+            }
+        };
 
         private void NetworkSettings_Click(object sender, RoutedEventArgs e)
             => TryLaunch("ncpa.cpl", "Network", useShell: true, track: false);
