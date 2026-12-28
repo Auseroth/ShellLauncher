@@ -7,7 +7,7 @@
 !insertmacro WordReplace
 
 ; Keep in sync with AssemblyVersion in ShellLauncher.csproj (release tag = v3.0.1)
-!define VERSION "3.0.1.0"
+!define VERSION "3.0.2.0"
 
 !define APPNAME "ShellLauncher"
 !define EXENAME "ShellLauncher.exe"
