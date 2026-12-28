@@ -44,8 +44,11 @@ namespace ShellLauncher
         private async Task RunAsync(bool checkOnStartup)
         {
             DateTime lastCheck = checkOnStartup ? DateTime.MinValue : DateTime.UtcNow;
+            bool firstPass = true;
             while (!_shutdown.IsCancellationRequested)
             {
+                bool startupPass = firstPass && checkOnStartup;
+                firstPass = false;
                 try
                 {
                     var config = _config;
@@ -53,8 +56,10 @@ namespace ShellLauncher
                     if (config.ManagedAppAutoUpdateEnabled &&
                         DateTime.UtcNow - lastCheck >= TimeSpan.FromHours(intervalHours))
                     {
+                        string trigger = startupPass ? "AutoStartup" :
+                            lastCheck == DateTime.MinValue ? "AutoEnabled" : "AutoInterval";
                         lastCheck = DateTime.UtcNow;
-                        await CheckAppsAsync(_shutdown.Token);
+                        await CheckAppsAsync(trigger, _shutdown.Token);
                     }
 
                     await Task.Delay(TimeSpan.FromMinutes(1), _shutdown.Token);
@@ -70,8 +75,10 @@ namespace ShellLauncher
             }
         }
 
-        private async Task CheckAppsAsync(CancellationToken cancellationToken)
+        private async Task CheckAppsAsync(string trigger, CancellationToken cancellationToken)
         {
+            Action<AppConfig, string, string> writeHistory = (app, status, details) =>
+                WriteHistory(app, trigger, status, details);
             List<AppConfig> apps;
             lock (_appsLock)
                 apps = _apps.ToList();
@@ -88,7 +95,7 @@ namespace ShellLauncher
 
                 try
                 {
-                    await CheckAndApplyAsync(app, key, cancellationToken);
+                    await CheckAndApplyAsync(app, key, writeHistory, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -96,18 +103,19 @@ namespace ShellLauncher
                 }
                 catch (Exception ex)
                 {
-                    WriteHistory(app, "Error", ex.Message);
+                    writeHistory(app, "Error", ex.Message);
                     _log($"{app.Name}: automatic update failed: {ex.Message}");
                 }
             }
         }
 
-        private async Task CheckAndApplyAsync(AppConfig app, string key, CancellationToken cancellationToken)
+        private async Task CheckAndApplyAsync(AppConfig app, string key,
+            Action<AppConfig, string, string> writeHistory, CancellationToken cancellationToken)
         {
-            WriteHistory(app, "CheckStarted", $"Repository {app.GitHubOwner}/{app.GitHubRepo}");
+            writeHistory(app, "CheckStarted", $"Repository {app.GitHubOwner}/{app.GitHubRepo}");
             if (!TryGetAssemblyVersion(app, out Version? currentVersion, out string error))
             {
-                WriteHistory(app, "CheckSkipped", error);
+                writeHistory(app, "CheckSkipped", error);
                 _log($"{app.Name}: automatic update skipped: {error}.");
                 return;
             }
@@ -133,13 +141,13 @@ namespace ShellLauncher
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                WriteHistory(app, "CheckFailed", ex.Message);
+                writeHistory(app, "CheckFailed", ex.Message);
                 throw;
             }
 
             if (result is null)
             {
-                WriteHistory(app, "CheckFailed", "GitHub release check returned no result");
+                writeHistory(app, "CheckFailed", "GitHub release check returned no result");
                 _log($"{app.Name}: GitHub release check failed.");
                 return;
             }
@@ -147,14 +155,14 @@ namespace ShellLauncher
             string currentVersionText = FormatAssemblyVersion(currentVersion!);
             if (!result.UpdateAvailable)
             {
-                WriteHistory(app, "NoUpdate", $"Installed AssemblyVersion {currentVersionText}; latest release {result.TagName}");
+                writeHistory(app, "NoUpdate", $"Installed AssemblyVersion {currentVersionText}; latest release {result.TagName}");
                 return;
             }
 
-            WriteHistory(app, "UpdateAvailable", $"Installed AssemblyVersion {currentVersionText}; release {result.TagName}");
+            writeHistory(app, "UpdateAvailable", $"Installed AssemblyVersion {currentVersionText}; release {result.TagName}");
             if (string.IsNullOrWhiteSpace(result.DownloadUrl) || string.IsNullOrWhiteSpace(result.AssetName))
             {
-                WriteHistory(app, "AssetMissing", $"No asset matches '{app.AssetNamePattern}' for release {result.TagName}");
+                writeHistory(app, "AssetMissing", $"No asset matches '{app.AssetNamePattern}' for release {result.TagName}");
                 _log($"{app.Name}: release {result.TagName} has no asset matching '{app.AssetNamePattern}'.");
                 return;
             }
@@ -163,28 +171,28 @@ namespace ShellLauncher
             if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
                 !extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
             {
-                WriteHistory(app, "UnsupportedAsset", $"Release asset '{result.AssetName}' is not an executable installer");
+                writeHistory(app, "UnsupportedAsset", $"Release asset '{result.AssetName}' is not an executable installer");
                 _log($"{app.Name}: release {result.TagName} asset '{result.AssetName}' is not a supported installer.");
                 return;
             }
 
-            WriteHistory(app, "DownloadStarted", $"Release {result.TagName}; asset {result.AssetName}");
+            writeHistory(app, "DownloadStarted", $"Release {result.TagName}; asset {result.AssetName}");
             _log($"{app.Name}: update {result.TagName} is available; downloading {result.AssetName}.");
             string? installerPath = await updater.DownloadInstallerAsync(result, ct: cancellationToken);
             if (string.IsNullOrWhiteSpace(installerPath) || !File.Exists(installerPath))
                 throw new InvalidOperationException("The update installer was not downloaded.");
-            WriteHistory(app, "DownloadCompleted", $"Release {result.TagName}; asset {result.AssetName}");
+            writeHistory(app, "DownloadCompleted", $"Release {result.TagName}; asset {result.AssetName}");
 
             if (!_updatingPaths.TryAdd(key, 0))
                 return;
 
             try
             {
-                await RunInstallerAsync(installerPath, result.AssetName, app, cancellationToken);
+                await RunInstallerAsync(installerPath, result.AssetName, app, writeHistory, cancellationToken);
             }
             catch (Exception ex)
             {
-                WriteHistory(app, "InstallerError", ex.Message);
+                writeHistory(app, "InstallerError", ex.Message);
                 throw;
             }
             finally
@@ -193,7 +201,8 @@ namespace ShellLauncher
             }
         }
 
-        private async Task RunInstallerAsync(string installerPath, string assetName, AppConfig app, CancellationToken cancellationToken)
+        private async Task RunInstallerAsync(string installerPath, string assetName, AppConfig app,
+            Action<AppConfig, string, string> writeHistory, CancellationToken cancellationToken)
         {
             ProcessStartInfo startInfo = new()
             {
@@ -212,7 +221,7 @@ namespace ShellLauncher
             if (installer.HasExited)
                 throw new InvalidOperationException($"Installer exited immediately with code {installer.ExitCode}.");
 
-            WriteHistory(app, "InstallerStarted", $"PID {installer.Id}; asset {assetName}");
+            writeHistory(app, "InstallerStarted", $"PID {installer.Id}; asset {assetName}");
             _log($"{app.Name}: installer started (PID {installer.Id}); watchdog monitoring is paused for this app.");
             int timeoutMinutes = Math.Max(1, _config.AppUpdaterTimeoutMinutes);
             Task exitTask = installer.WaitForExitAsync();
@@ -221,7 +230,7 @@ namespace ShellLauncher
             if (completed == timeoutTask)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                WriteHistory(app, "InstallerTimedOut", $"Installer exceeded {timeoutMinutes} minutes and remains active");
+                writeHistory(app, "InstallerTimedOut", $"Installer exceeded {timeoutMinutes} minutes and remains active");
                 _log($"{app.Name}: installer exceeded the {timeoutMinutes}-minute timeout; it will remain monitored until it exits, and watchdog restart remains paused.");
                 await exitTask;
             }
@@ -233,12 +242,12 @@ namespace ShellLauncher
             uint exitCode = unchecked((uint)installer.ExitCode);
             if (exitCode == app.UpdateFailureExitCode)
             {
-                WriteHistory(app, "InstallerFailure", $"Installer returned configured failure code {exitCode}");
+                writeHistory(app, "InstallerFailure", $"Installer returned configured failure code {exitCode}");
                 _log($"{app.Name}: installer returned configured failure code {exitCode}.");
             }
             else
             {
-                WriteHistory(app, "InstallerExitedUnverified", $"Installer process exited with code {exitCode}; update outcome was not verified");
+                writeHistory(app, "InstallerExitedUnverified", $"Installer process exited with code {exitCode}; update outcome was not verified");
                 _log($"{app.Name}: installer process exited; no explicit configured failure code was returned. Update outcome was not independently verified.");
             }
         }
@@ -291,8 +300,8 @@ namespace ShellLauncher
         private static string GetUpdateKey(string path) =>
             Path.GetFullPath(Environment.ExpandEnvironmentVariables(path));
 
-        private void WriteHistory(AppConfig app, string status, string details) =>
-            ManagedAppUpdateHistory.Write(app, status, details, _log);
+        private void WriteHistory(AppConfig app, string trigger, string status, string details) =>
+            ManagedAppUpdateHistory.Write(app, $"{trigger}{status}", details, _log);
 
         public void Dispose()
         {

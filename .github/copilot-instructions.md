@@ -13,3 +13,6 @@
 ## Configuration Guidelines
 - Ensure the ICACLS account remains an adjustable field in the GUI and in the unified JSON configuration.
 - The taskbar admin configuration button should invoke the existing Ctrl+Shift+Alt+C configuration shortcut rather than launching a new ShellLauncher instance.
+
+## Logging Guidelines
+- When interpreting log timestamps, distinguish hours, minutes, seconds, and UTC offsets, and confirm ambiguous shorthand before inferring intervals.

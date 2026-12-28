@@ -67,6 +67,10 @@ namespace ShellLauncher
             GlobalManagedUpdatesCheckBox.IsChecked = IsGlobalManagedUpdateEnabled;
             UpdateIntervalTextBox.Text = _updateConfig.CheckIntervalHours.ToString();
             AppList.ItemsSource = AppConfigs;
+            ShellLauncherAutoUpdateCheckBox.Checked += (_, _) => RefreshSelfUpdateStatus();
+            ShellLauncherAutoUpdateCheckBox.Unchecked += (_, _) => RefreshSelfUpdateStatus();
+            UpdateIntervalTextBox.TextChanged += (_, _) => RefreshSelfUpdateStatus();
+            RefreshSelfUpdateStatus();
 
             if (iconPath != null && File.Exists(iconPath))
                 Icon = new BitmapImage(new System.Uri(iconPath, System.UriKind.Absolute));
@@ -80,10 +84,62 @@ namespace ShellLauncher
 
         private void UpdateConfig_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            RefreshSelfUpdateStatus();
             if (e.PropertyName != nameof(UpdateConfig.IcaclsAccount)) return;
             _updateConfig.ShellLauncherIcaclsConfigured = false;
             foreach (var app in AppConfigs)
                 app.IcaclsConfigured = false;
+        }
+
+        private void RefreshSelfUpdateStatus()
+        {
+            if (SelfUpdateText is null || _updateConfig is null)
+                return;
+
+            string background, border, foreground, text;
+            if (ShellLauncherAutoUpdateCheckBox.IsChecked != true)
+            {
+                (background, border, foreground) = ("#F0F0F0", "#D9D9D9", "#555555");
+                text = "Automatic updates for ShellLauncher are off.";
+            }
+            else
+            {
+                var issues = new List<string>();
+                if (!int.TryParse(UpdateIntervalTextBox.Text, out int hours) || hours < 1 || hours > 720)
+                    issues.Add("- Enter an update check interval from 1 to 720 hours.");
+                if (string.IsNullOrWhiteSpace(_updateConfig.GitHubOwner) || string.IsNullOrWhiteSpace(_updateConfig.GitHubRepo))
+                    issues.Add("- GitHub owner and repository must be set.");
+                if (_updateConfig.ShellLauncherIcaclsEnabled)
+                {
+                    if (string.IsNullOrWhiteSpace(_updateConfig.IcaclsAccount))
+                        issues.Add("- Enter the Windows account to receive Modify permission.");
+                    if (!_updateConfig.ShellLauncherIcaclsConfigured)
+                        issues.Add("- ICACLS setup is pending. Click Save to apply it.");
+                }
+                else
+                {
+                    issues.Add("- Optional: enable ICACLS setup so updates can write to the ShellLauncher folder.");
+                }
+
+                bool blocking = issues.Any(issue => !issue.StartsWith("- Optional", StringComparison.Ordinal));
+                if (blocking)
+                {
+                    (background, border, foreground) = ("#FFF4CE", "#F0D58C", "#8A5A00");
+                    text = "\u26A0 ShellLauncher auto-update still needs:\n" + string.Join("\n", issues);
+                }
+                else
+                {
+                    (background, border, foreground) = ("#E6F4EA", "#B7DFC1", "#1E7B34");
+                    text = "\u2714 ShellLauncher auto-update is configured." +
+                           (issues.Count > 0 ? "\n" + string.Join("\n", issues) : "");
+                }
+            }
+
+            var converter = new BrushConverter();
+            SelfUpdateBorder.Background = (Brush)converter.ConvertFromString(background)!;
+            SelfUpdateBorder.BorderBrush = (Brush)converter.ConvertFromString(border)!;
+            SelfUpdateText.Foreground = (Brush)converter.ConvertFromString(foreground)!;
+            SelfUpdateText.Text = text + $"\n\nRelease URL: {_updateConfig.GithubReleasesUrl}\nAsset pattern: {_updateConfig.AssetNamePattern}";
         }
 
         private void GlobalManagedUpdates_Changed(object sender, RoutedEventArgs e)
@@ -95,9 +151,33 @@ namespace ShellLauncher
             _updateConfig.ManagedAppAutoUpdateEnabled = IsGlobalManagedUpdateEnabled;
         }
 
+        private void Search_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            string term = SearchBox.Text.Trim();
+            var view = System.Windows.Data.CollectionViewSource.GetDefaultView(AppConfigs);
+            view.Filter = term.Length == 0 ? null : item => item is AppConfig app &&
+                ((app.Name ?? "").Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                 (app.Path ?? "").Contains(term, StringComparison.OrdinalIgnoreCase));
+        }
+
         private void AddApplication_Click(object sender, RoutedEventArgs e)
         {
+            SearchBox.Text = "";
             AppConfigs.Add(new AppConfig { Name = "", Path = "", Args = "" });
+        }
+
+        private void BrowsePath_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button button || button.Tag is not AppConfig app)
+                return;
+
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Select application",
+                Filter = "Executables (*.exe)|*.exe|All files (*.*)|*.*"
+            };
+            if (dialog.ShowDialog(this) == true)
+                app.Path = dialog.FileName;
         }
 
         private void RemoveApplication_Click(object sender, RoutedEventArgs e)
@@ -331,9 +411,11 @@ namespace ShellLauncher
                 if (!LauncherConfigStore.Save(_filePath, document))
                     throw new IOException("The unified configuration file could not be saved.");
 
+                _setupIncomplete = false;
                 RestartCountdownWindow.UpdateForConfig(_filePath, _updateConfig);
                 if (!PermissionBootstrapper.Configure(AppConfigs.ToList(), _filePath, _updateConfig))
                 {
+                    _setupIncomplete = true;
                     MessageBox.Show(
                         "Setup was not completed. The configuration was saved, but an enabled permission or scheduled restart setup remains incomplete. Review the settings and retry.",
                         "Setup Incomplete",
@@ -352,6 +434,55 @@ namespace ShellLauncher
             }
         }
 
+        private void Save_Click(object sender, RoutedEventArgs e)
+        {
+            if (!TrySave()) return;
+            MessageBox.Show("Configuration saved successfully!", "Saved",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private void ReloadConfig_Click(object sender, RoutedEventArgs e)
+        {
+            if (MessageBox.Show("Discard unsaved changes and reload the last saved configuration?", "Reload Config",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            LauncherConfigDocument document;
+            try
+            {
+                document = LauncherConfigStore.Load(_filePath);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to reload configuration:\n\n{ex.Message}", "Reload Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            _updateConfig.PropertyChanged -= UpdateConfig_PropertyChanged;
+            try
+            {
+                foreach (var property in typeof(UpdateConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0))
+                    property.SetValue(_updateConfig, property.GetValue(document.UpdateSettings));
+            }
+            finally
+            {
+                _updateConfig.PropertyChanged += UpdateConfig_PropertyChanged;
+            }
+
+            SearchBox.Text = "";
+            AppConfigs.Clear();
+            foreach (var app in document.Apps)
+                AppConfigs.Add(app);
+
+            TaskbarAutoHideCheckBox.IsChecked = document.ShellTaskbarAutoHideEnabled;
+            ShellLauncherAutoUpdateCheckBox.IsChecked = _updateConfig.ShellLauncherAutoUpdateEnabled;
+            IsGlobalManagedUpdateEnabled = _updateConfig.ManagedAppAutoUpdateEnabled;
+            GlobalManagedUpdatesCheckBox.IsChecked = IsGlobalManagedUpdateEnabled;
+            UpdateIntervalTextBox.Text = _updateConfig.CheckIntervalHours.ToString();
+        }
+
         private void SaveAndClose_Click(object sender, RoutedEventArgs e)
         {
             if (!TrySave()) return;
@@ -361,9 +492,21 @@ namespace ShellLauncher
             Close();
         }
 
+        private bool _setupIncomplete;
+
         private void SaveAndLaunch_Click(object sender, RoutedEventArgs e)
         {
-            if (!TrySave()) return;
+            _setupIncomplete = false;
+            if (!TrySave())
+            {
+                if (!_setupIncomplete) return;
+                if (MessageBox.Show("The configuration was saved, but permission/restart setup was not completed.\n\nLaunch ShellLauncher anyway?",
+                        "Launch Without Setup", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+                LaunchAfterSave = true;
+                Close();
+                return;
+            }
             MessageBox.Show("Configuration saved. ShellLauncher will now start monitoring.", "Saved - Launching",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             LaunchAfterSave = true;

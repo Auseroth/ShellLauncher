@@ -15,8 +15,54 @@ namespace ShellLauncher
     public class AppConfig : System.ComponentModel.INotifyPropertyChanged
     {
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-        private void Notify(string name) =>
+        private void Notify(string name)
+        {
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+            if (name is nameof(Path) or nameof(AutoUpdateEnabled) or nameof(GitHubOwner) or nameof(GitHubRepo) or
+                nameof(AssetNamePattern) or nameof(InstallPath) or nameof(VersionExePath) or
+                nameof(IcaclsEnabled) or nameof(IcaclsConfigured))
+            {
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UpdateIssues)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasUpdateIssues)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UpdateSummary)));
+            }
+        }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string UpdateSummary =>
+            $"Release URL: https://api.github.com/repos/{Uri.EscapeDataString(GitHubOwner ?? "")}/{Uri.EscapeDataString(GitHubRepo ?? "")}/releases/latest\n" +
+            $"Asset pattern: {(string.IsNullOrWhiteSpace(AssetNamePattern) ? "(not set: any .exe)" : AssetNamePattern)}\n" +
+            $"Version read from: {(string.IsNullOrWhiteSpace(VersionExePath) ? Path : VersionExePath)}";
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string UpdateIssues
+        {
+            get
+            {
+                if (!AutoUpdateEnabled) return "";
+                var issues = new List<string>();
+                if (string.IsNullOrWhiteSpace(Path))
+                    issues.Add("- Set the application path.");
+                else
+                {
+                    string exe = Environment.ExpandEnvironmentVariables(
+                        string.IsNullOrWhiteSpace(VersionExePath) ? Path : VersionExePath).Trim();
+                    if (System.IO.Path.IsPathRooted(exe) && !System.IO.File.Exists(exe))
+                        issues.Add("- The executable used for version detection was not found.");
+                }
+                if (string.IsNullOrWhiteSpace(GitHubOwner)) issues.Add("- Set the GitHub owner.");
+                if (string.IsNullOrWhiteSpace(GitHubRepo)) issues.Add("- Set the GitHub repository.");
+                if (IcaclsEnabled)
+                {
+                    if (string.IsNullOrWhiteSpace(InstallPath))
+                    if (!IcaclsConfigured) issues.Add("- ICACLS setup is pending. Click Save to apply it.");
+                }
+                return string.Join("\n", issues);
+            }
+        }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool HasUpdateIssues => UpdateIssues.Length > 0;
 
         private string? _name;
         public string? Name  { get => _name;  set { _name  = value; Notify(nameof(Name));  } }
@@ -39,9 +85,12 @@ namespace ShellLauncher
             }
         }
 
-        public string GitHubOwner { get; set; } = "Auseroth";
-        public string? GitHubRepo { get; set; }
-        public string? AssetNamePattern { get; set; }
+        private string _gitHubOwner = "Auseroth";
+        public string GitHubOwner { get => _gitHubOwner; set { _gitHubOwner = value; Notify(nameof(GitHubOwner)); } }
+        private string? _gitHubRepo;
+        public string? GitHubRepo { get => _gitHubRepo; set { _gitHubRepo = value; Notify(nameof(GitHubRepo)); } }
+        private string? _assetNamePattern;
+        public string? AssetNamePattern { get => _assetNamePattern; set { _assetNamePattern = value; Notify(nameof(AssetNamePattern)); } }
         private string? _installPath;
         public string? InstallPath
         {
@@ -54,7 +103,8 @@ namespace ShellLauncher
             }
         }
 
-        public string? VersionExePath { get; set; }
+        private string? _versionExePath;
+        public string? VersionExePath { get => _versionExePath; set { _versionExePath = value; Notify(nameof(VersionExePath)); } }
 
         private bool _icaclsEnabled;
         public bool IcaclsEnabled
